@@ -48,6 +48,31 @@
 	const speedKinds = [['note', '노트'], ['touch', '터치']] as const;
 	const speeds = Array.from({ length: 37 }, (_, i) => 1 + i * .25);
 	const approachTime = (note: Note) => 2 / (note.kind.startsWith('touch') ? viewSpeeds.game.touch : viewSpeeds.game.note);
+	// maimai DX proportions, measured from MajdataPlay: judgement ring r=4.8 units (254px here), notes spawn at r=1.225
+	// and first grow there from nothing at 0.265 scale per unit of travel, then fly out at full size.
+	const spawn = 1.225 / 4.8;
+	const growRatio = 1 / .265 / (4.8 - 1.225);
+	const grows = (note: Note) => note.kind === 'tap' || note.kind === 'hold' || note.kind === 'star';
+	const appearTime = (note: Note) => approachTime(note) * (grows(note) ? 1 + growRatio : 1);
+	// DX hold: an elongated hexagon 1.22 units wide whose ends point along the lane.
+	function holdShape(head: { x: number; y: number }, tail: { x: number; y: number }, target: { x: number; y: number }, scale: number) {
+		const length = Math.hypot(target.x - 300, target.y - 300);
+		const u = { x: (target.x - 300) / length, y: (target.y - 300) / length };
+		const at = (p: { x: number; y: number }, along: number, across: number) => `${p.x + u.x * along - u.y * across},${p.y + u.y * along + u.x * across}`;
+		const [w, tip, side] = [32 * scale, 37 * scale, 16 * scale];
+		return [at(head, tip, 0), at(head, side, w), at(tail, -side, w), at(tail, -tip, 0), at(tail, -side, -w), at(head, side, -w)].join(' ');
+	}
+	// DX guide line: a thin circle through the note, concentric with the screen, fading away on both sides of it.
+	// Drawn as arc pieces of falling opacity: [from°, to°, opacity] measured from the note.
+	const guideFade = [[0, 25, 1], [25, 50, .7], [50, 80, .4], [80, 115, .15]];
+	function guideArcs(point: { x: number; y: number }) {
+		const radius = Math.hypot(point.x - 300, point.y - 300);
+		const base = Math.atan2(point.y - 300, point.x - 300);
+		const at = (degrees: number) => `${300 + radius * Math.cos(base + degrees * Math.PI / 180)},${300 + radius * Math.sin(base + degrees * Math.PI / 180)}`;
+		return guideFade.flatMap(([from, to, opacity]) => [1, -1].map((side) => ({
+			d: `M${at(side * from)} A${radius},${radius} 0 0 ${side > 0 ? 1 : 0} ${at(side * to)}`, opacity
+		})));
+	}
 	let paneOpen = $state(true);
 	let playerOpen = $state(true);
 	let speedsOpen = $state(false);
@@ -146,7 +171,7 @@
 	const presses = $derived(pressMoments(displayNotes));
 	const tickTimes = $derived(presses.map((press) => press.time));
 	const marks = $derived(pressMarks(presses, time, chart.tempo, pressTrail, pressTrailUnit));
-	const visible = $derived(prepared.filter((note) => note.time - approachTime(note) <= time && time <= note.time + note.wait + note.duration + .18));
+	const visible = $derived(prepared.filter((note) => note.time - appearTime(note) <= time && time <= note.time + note.wait + note.duration + .18));
 	const songs = $derived(data.songs.map(describeSong));
 	let pickerOpen = $state(false);
 	const selectedSong = $derived(songs.find((song) => song.id === data.selected));
@@ -388,22 +413,19 @@
 					<circle cx={target.x} cy={target.y} r="13" fill="#31394d" />
 					<text x={target.x} y={target.y + 5} text-anchor="middle" fill="#c8cfe0" font-size="14">{button}</text>
 				{/each}
-				{#each marks as mark}
-					{@const target = position(mark.button)}
-					<circle class="press-mark" data-button={mark.button} cx={target.x} cy={target.y} r="30" fill={mark.color} fill-opacity=".3" stroke={mark.color} stroke-width="4" opacity={mark.strength} pointer-events="none" />
-				{/each}
 				<!-- Tracks sit behind approaching notes. -->
 				{#each visible.filter((note) => note.kind === 'slide') as note}
 					{@const progress = note.duration ? clamp((time - note.time - note.wait) / note.duration) : Number(time >= note.time + note.wait)}
 					{#each note.paths as points}
 						{@const traced = trace(points, progress)}
-						<g class="slide-track" fill="none" stroke={color(note)} stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity={time < note.time ? .35 : .9}>
+						<!-- DX arrows: 0.94 units across, every 0.47 units of track. -->
+						<g class="slide-track" fill={color(note)} stroke="#101522" stroke-width="1.5" stroke-linejoin="round" opacity={time < note.time ? .35 : .9}>
 							{#each chevrons(points, progress) as arrow}
-								<path d="M-6,-9 L4,0 L-6,9" transform={`translate(${arrow.x},${arrow.y}) rotate(${arrow.angle})`} />
+								<path d="M-12,-23 L0,-23 L12,0 L0,23 L-12,23 L0,0 Z" transform={`translate(${arrow.x},${arrow.y}) rotate(${arrow.angle})`} />
 							{/each}
 						</g>
 						{#if time >= note.time && time <= note.time + note.wait + note.duration}
-							<polygon points={star(traced.point, 20)} fill={color(note)} stroke="white" stroke-width="2" />
+							<polygon points={star(traced.point, 40)} fill={color(note)} stroke="white" stroke-width="2" />
 						{/if}
 					{/each}
 				{/each}
@@ -412,33 +434,48 @@
 					{@const target = position(note.position)}
 					{@const arriving = clamp(1 - (note.time - time) / approach)}
 					{@const touch = note.kind.startsWith('touch')}
-					{@const point = touch ? target : mix({ x: 300, y: 300 }, target, .18 + arriving * .82)}
+					{@const point = touch ? target : mix({ x: 300, y: 300 }, target, spawn + arriving * (1 - spawn))}
+					{@const scale = grows(note) ? clamp(1 - (note.time - time - approach) / (approach * growRatio)) : 1}
 					{@const hit = time >= note.time}
 					{@const holding = note.duration > 0 && hit && time < note.time + note.duration}
-					<g data-kind={note.kind} data-time={note.time} data-position={note.position} opacity={hit && !holding ? clamp(1 - (time - note.time) / .18) : .35 + arriving * .65}>
-						{#if note.kind === 'hold'}
-							{@const tail = mix({ x: 300, y: 300 }, target, .18 + clamp(1 - (note.time + note.duration - time) / approach) * .82)}
-							<line x1={point.x} y1={point.y} x2={tail.x} y2={tail.y} stroke={color(note)} stroke-width="19" stroke-linecap="round" opacity=".5" />
+					<g data-kind={note.kind} data-time={note.time} data-position={note.position} data-scale={scale} opacity={hit && !holding ? clamp(1 - (time - note.time) / .18) : .35 + arriving * .65}>
+						{#if grows(note) && scale > .3 && !hit}
+							<g class="guide-line" fill="none" stroke={color(note)} stroke-width="3">
+								{#each guideArcs(point) as piece}<path d={piece.d} opacity={piece.opacity} />{/each}
+							</g>
 						{/if}
 						{#if touch}
-							<circle cx={point.x} cy={point.y} r={34 - arriving * 17} fill="none" stroke={color(note)} stroke-width="3" />
-							{#each [0, 90, 180, 270] as angle}
-								<path d="M -6 -7 L 0 0 L 6 -7" transform={`translate(${point.x},${point.y}) rotate(${angle}) translate(0,${-32 + arriving * 22})`} fill="none" stroke={color(note)} stroke-width="3" />
-							{/each}
+							<!-- DX touch: four fans 0.30 units out that close onto the centre point as the note arrives. -->
+							{@const spread = 16 * (1 - arriving)}
+							<g class="touch-fans" data-spread={spread} fill={color(note)} stroke="#101522" stroke-width="2" stroke-linejoin="round">
+								{#each [0, 90, 180, 270] as angle}
+									<polygon points={`0,${-3 - spread} 28,${-33 - spread} -28,${-33 - spread}`} transform={`translate(${point.x},${point.y}) rotate(${angle})`} />
+								{/each}
+							</g>
+							<circle cx={point.x} cy={point.y} r="8.5" fill={color(note)} />
 							{#if note.kind === 'touchHold'}
-								<circle cx={point.x} cy={point.y} r="10" fill={color(note)} />
-								<circle cx={point.x} cy={point.y} r="23" fill="none" stroke={color(note)} stroke-width="5" pathLength="1" stroke-dasharray={`${note.duration ? 1 - clamp((time - note.time) / note.duration) : 0} 1`} transform={`rotate(-90 ${point.x} ${point.y})`} />
+								<circle cx={point.x} cy={point.y} r="44" fill="none" stroke={color(note)} stroke-width="5" pathLength="1" stroke-dasharray={`${note.duration ? 1 - clamp((time - note.time) / note.duration) : 0} 1`} transform={`rotate(-90 ${point.x} ${point.y})`} />
 							{/if}
 						{:else if note.kind === 'star'}
-							<polygon points={star(point, 18)} fill={color(note)} stroke={note.ex ? 'white' : '#102b43'} stroke-width="3" />
+							<polygon points={star(point, 33 * scale)} fill={color(note)} stroke={note.ex ? 'white' : '#102b43'} stroke-width="3" />
+						{:else if note.kind === 'hold'}
+							{@const tail = mix({ x: 300, y: 300 }, target, spawn + clamp(1 - (note.time + note.duration - time) / approach) * (1 - spawn))}
+							<polygon points={holdShape(point, tail, target, scale)} fill="#101522" stroke={color(note)} stroke-width={9 * scale} stroke-linejoin="round" />
+							{#if note.ex}<polygon points={holdShape(point, tail, target, scale * 1.12)} fill="none" stroke="white" stroke-width="2" />{/if}
 						{:else}
-							<circle cx={point.x} cy={point.y} r={holding ? 18 : 14} fill="#101522" stroke={color(note)} stroke-width="6" />
-							{#if note.ex}<circle cx={point.x} cy={point.y} r="19" fill="none" stroke="white" stroke-width="2" />{/if}
+							<!-- DX tap: 1.22 units across. -->
+							<circle cx={point.x} cy={point.y} r={27 * scale} fill="#101522" stroke={color(note)} stroke-width={10 * scale} />
+							{#if note.ex}<circle cx={point.x} cy={point.y} r={34 * scale} fill="none" stroke="white" stroke-width="2" />{/if}
 						{/if}
 						{#if hit && note.firework}
 							<circle cx={point.x} cy={point.y} r={25 + clamp((time - note.time) / .18) * 30} fill="none" stroke="#ffdb4d" stroke-dasharray="3 6" stroke-width="5" />
 						{/if}
 					</g>
+				{/each}
+				<!-- Press marks sit above the notes and reach past a DX-sized note's edge, so the press order stays visible. -->
+				{#each marks as mark}
+					{@const target = position(mark.button)}
+					<circle class="press-mark" data-button={mark.button} cx={target.x} cy={target.y} r="42" fill={mark.color} fill-opacity=".3" stroke={mark.color} stroke-width="5" opacity={mark.strength} pointer-events="none" />
 				{/each}
 				<text x="300" y="589" text-anchor="middle" fill="#75819b" font-size="13">{playing ? 'AUTO PLAY' : 'PAUSED'}</text>
 			</svg>

@@ -100,8 +100,9 @@ export const star = (point: Point, radius = 17) => Array.from({ length: 10 }, (_
 }).join(' ');
 
 // Arrows sit at fixed arc-length spots so they stay put and vanish as the star passes them.
+// Spacing defaults to maimai DX's 0.47 units (25px on the 254px ring).
 const chevronCache = new WeakMap<Point[], { at: number; x: number; y: number; angle: number }[]>();
-export function chevrons(points: Point[], progress: number, spacing = 24) {
+export function chevrons(points: Point[], progress: number, spacing = 25) {
 	let all = chevronCache.get(points);
 	if (!all) chevronCache.set(points, all = placeChevrons(points, spacing));
 	const consumed = clamp(progress);
